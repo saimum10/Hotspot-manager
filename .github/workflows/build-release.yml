@@ -1,0 +1,94 @@
+name: Build .deb and publish release
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate project and read version
+        id: meta
+        run: |
+          BUILD_SCRIPT="$(find . -name build_deb.sh -not -path './.git/*' | head -n1)"
+          if [ -z "$BUILD_SCRIPT" ]; then
+            echo "::error::build_deb.sh not found in the repository"
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$BUILD_SCRIPT")"
+          VERSION="$(grep -m1 '^Version:' "$PROJECT_DIR/pkgroot/DEBIAN/control" | awk '{print $2}')"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Version not found in pkgroot/DEBIAN/control"
+            exit 1
+          fi
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT_DIR | Version: $VERSION"
+
+      - name: Sanity check (Python syntax)
+        run: |
+          python3 -m compileall -q "${{ steps.meta.outputs.project_dir }}/pkgroot/usr/lib/hotspot-manager"
+          find "${{ steps.meta.outputs.project_dir }}" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+      - name: Build .deb
+        working-directory: ${{ steps.meta.outputs.project_dir }}
+        run: |
+          chmod +x build_deb.sh
+          ./build_deb.sh
+
+      - name: Verify package
+        id: deb
+        working-directory: ${{ steps.meta.outputs.project_dir }}
+        run: |
+          DEB="$(ls -1 hotspot-manager-gui_*_all.deb | head -n1)"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB" | head -40
+          echo "path=$(pwd)/$DEB" >> "$GITHUB_OUTPUT"
+          echo "name=$DEB" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.deb.outputs.name }}
+          path: ${{ steps.deb.outputs.path }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.meta.outputs.version }}
+          DEB_PATH: ${{ steps.deb.outputs.path }}
+        run: |
+          # Re-create the release so the tag always points at this commit
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --cleanup-tag --yes
+          fi
+          cat > notes.md <<NOTES
+          ## Hotspot Manager GUI $TAG
+
+          Install:
+
+          \`\`\`bash
+          sudo apt install ./$(basename "$DEB_PATH")
+          \`\`\`
+
+          Built automatically from commit ${GITHUB_SHA::7}.
+          NOTES
+          gh release create "$TAG" "$DEB_PATH" \
+            --title "Hotspot Manager GUI $TAG" \
+            --notes-file notes.md \
+            --target "$GITHUB_SHA" \
+            --latest

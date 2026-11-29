@@ -1,0 +1,47 @@
+#!/bin/bash
+set -e
+
+mkdir -p /etc/hotspot-manager
+chmod 755 /etc/hotspot-manager
+
+if [ ! -f /etc/hotspot-manager/networks.json ]; then
+    echo '[]' > /etc/hotspot-manager/networks.json
+fi
+
+if [ ! -f /etc/hotspot-manager/settings.json ]; then
+    cat > /etc/hotspot-manager/settings.json <<'EOF'
+{
+  "password_off": false,
+  "whitelist_enabled": false,
+  "block_sleep": false,
+  "dark_mode": true,
+  "show_password": false
+}
+EOF
+fi
+
+chmod 644 /etc/hotspot-manager/networks.json /etc/hotspot-manager/settings.json 2>/dev/null || true
+
+chmod 755 /usr/bin/hotspot-manager
+chmod 755 /usr/lib/hotspot-manager/main.py
+chmod 755 /usr/lib/hotspot-manager/cli.py
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+
+# Refresh the shared hicolor icon cache so our new/changed icon actually
+# shows up everywhere (app grid, taskbar, alt-tab) — not just wherever a
+# live directory scan happens to be used. If the tool is missing, the
+# theme has no index.theme yet, or the rebuild fails for any reason, fall
+# back to just deleting any existing cache file: with no cache present,
+# GTK scans the directory directly and will always find the real files,
+# instead of silently trusting a stale cache that doesn't know about them.
+ICON_CACHE=/usr/share/icons/hicolor/icon-theme.cache
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f /usr/share/icons/hicolor/index.theme ]; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || rm -f "$ICON_CACHE"
+else
+    rm -f "$ICON_CACHE"
+fi
+
+exit 0
